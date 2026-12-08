@@ -140,6 +140,108 @@ in `CMakeLists.txt`.
       end
 ```
 
+The same change as a diff against the original SWAT2012 `src/soil_write.f`
+(`git diff ee2edde afe7684 -- src/soil_write.f`; lines starting with `-` are removed, lines starting with `+`
+are added):
+
+```diff
+@@ -2,20 +2,23 @@
+ 
+ !!    ~ ~ ~ PURPOSE ~ ~ ~
+-!!    this subroutine writes output to the output.sol file
+-
+-!!    ~ ~ ~ INCOMING VARIABLES ~ ~ ~
+-!!    name         |units        |definition
+-!!    ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
+-
+-!!    ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
++!!    this subroutine writes daily soil P pool output to output.snu
++!!    (unit 121, opened in readfile.f when ISOL = 1).
++!!    One line per HRU per soil layer per day with the six SWAT soil
++!!    P pools (Neitsch et al., 2011, section 3:2, Fig. 3:2-2) of that
++!!    layer in kg P/ha. Layers are NOT summed.
+ 
+ !!    ~ ~ ~ LOCAL DEFINITIONS ~ ~ ~
+ !!    name        |units         |definition
+ !!    ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
+-
++!!    lyr_p(6)    |kg P/ha       |P pools in soil layer l of HRU j
++!!    pool order: 1 solution P          (sol_solp)       inorganic
++!!                2 active mineral P    (sol_actp)       inorganic
++!!                3 stable mineral P    (sol_stap)       inorganic
++!!                4 fresh organic P     (sol_fop)        organic
++!!                5 active humic org P  eq. 3:2.2.3      organic
++!!                6 stable humic org P  eq. 3:2.2.4      organic
++!!    xx          |kg N/ha       |active + stable humic organic N
+ !!    ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~
+ 
+-!!    ~ ~ ~ SUBROUTINES/FUNCTIONS CALLED ~ ~ ~
+-
+ !!    ~ ~ ~ ~ ~ ~ END SPECIFICATIONS ~ ~ ~ ~ ~ ~
+ 
+@@ -23,41 +26,27 @@
+ 
+       integer :: j, l
+-      real*8 :: solp_t, solno3_t, solorgn_t, solorgp_t
++      real*8 :: lyr_p(6), xx
+ 
+       do j = 1,nhru
+-        solp_t = 0.
+-	  solno3_t = 0.
+-	  solorgn_t = 0.
+-	  solorgp_t = 0.
+-         do l = 1,sol_nly(j)
+-           solp_t = solp_t + sol_solp(l,j)
+-           solno3_t = solno3_t + sol_no3(l,j)
+-	     !if (cswat == 0) then
+-		   !	solorgn_t = solorgn_t + sol_orgn(l,j)
+-	     !else
+-		   !	solorgn_t = solorgn_t + sol_n(l,j)
+-		   !end if
+-		   
+-		   !!By Zhang
+-		   !!============
+-	     if (cswat == 0) then
+-			solorgn_t = solorgn_t + sol_orgn(l,j)
+-	     end if
+-	     if (cswat == 1) then
+-			solorgn_t = solorgn_t + sol_n(l,j)
+-		   end if		   
+-		   if (cswat == 2) then
+-		    solorgn_t = solorgn_t + sol_HSN(l,j) + sol_HPN(l,j)
+-		   end if
+-		   !!By Zhang
+-		   !!============		   
+-		   
+-           solorgp_t = solorgp_t + sol_orgp(l,j)
+-         end do
+-         write (121,1000) i, subnum(j), hruno(j), sol_rsd(1,j), solp_t, 
+-     &    solno3_t, solorgn_t, solorgp_t, cnday(j)
++        do l = 1,sol_nly(j)
++          !! P pools of layer l (read only, no state change)
++          lyr_p(1) = sol_solp(l,j)
++          lyr_p(2) = sol_actp(l,j)
++          lyr_p(3) = sol_stap(l,j)
++          lyr_p(4) = sol_fop(l,j)
++          !! humic org P split with active/stable org N (eq 3:2.2.3-4)
++          lyr_p(5) = 0.
++          xx = sol_aorgn(l,j) + sol_orgn(l,j)
++          if (cswat == 0 .and. xx > 1.e-6) then
++            lyr_p(5) = sol_orgp(l,j) * sol_aorgn(l,j) / xx
++          end if
++          lyr_p(6) = sol_orgp(l,j) - lyr_p(5)
++
++          write (121,1000) i, subnum(j), hruno(j), l, sol_z(l,j),
++     &      lyr_p
++        end do
+       end do
+       
+       return
+- 1000 format ('SNU   ',i4,1x,a5,a4,1x,6f10.2)
++ 1000 format ('SNU   ',i4,1x,a5,a4,i6,f10.1,6f12.4)
+       end
+```
+
 ### 4.2 `src/readfile.f` – new header (replace lines 495–499)
 
 Replace **lines 495 to 499** (the 5 lines of the old `12222` format statement). Keep line 494 above them and
@@ -172,6 +274,27 @@ Replace lines 495–499 with these 4 lines:
 After the change the new format ends on line 498 and `end if` moves up from line 500 to line 499 (the new format
 is one line shorter). Fortran fixed form: the label `12222` starts in column 1, the `&` continuation character is
 in column 6, and no line may go past column 72 (all four lines above are within that limit).
+
+The same change as a diff against the original SWAT2012 `src/readfile.f`
+(`git diff ee2edde afe7684 -- src/readfile.f`; lines starting with `-` are removed, lines starting with `+`
+are added):
+
+```diff
+@@ -493,9 +493,8 @@
+          open (121,file='output.snu')
+          write (121,12222) 
+-12222   format (t25,'SURFACE',t39,'-------  SOIL PROFILE  -------',/, 
+-     &  t8,'DAY',t15,'GISnum',t25,'SOL_RSD',t37,'SOL_P',t48,            
+-     &  'NO3',t57,'ORG_N',t67,'ORG_P',t80,'CN'/,t26,                    
+-     &  '(t/ha)',t35,'(kg/ha)',t45,                                     
+-     &  '(kg/ha)',t55,'(kg/ha)',t66,'(kg/ha)')
++12222 format (t7,'DAY',t15,'GISnum',t22,'LAYER',t32,'SOL_Z',
++     &  t45,'SOLP',t57,'ACTP',t69,'STAP',t80,'FRSHP',t92,'AORGP',
++     &  t104,'SORGP',/,t33,'(mm)',t42,'(kg/ha)',t54,'(kg/ha)',
++     &  t66,'(kg/ha)',t78,'(kg/ha)',t90,'(kg/ha)',t102,'(kg/ha)')
+       end if  
+ !! headwater code (0=do not route; 1=route)
+```
 
 ## 5. Output layout (`output.snu`)
 
@@ -231,7 +354,7 @@ is whitespace‑delimited, so it can be read with e.g. `pandas.read_csv(..., sep
 - **Active/stable humic organic P are diagnostic.** They are computed for output from the N ratio exactly as the
   model uses them in `nminrl.f`; they are not separate state variables in the code.
 
-## 8. Test run (2 Oct 2026)
+## 8. Test run 
 
 The code in section 4 was built and run in a copy of the project (the files in `src/` and
 `baseline_calibrated/` on disk were **not** changed).
